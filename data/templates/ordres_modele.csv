@@ -1,0 +1,3 @@
+order_id,client,address,lat,lon,weight_kg,goods_type,tw_start,tw_end,service_min,price_tnd
+EX001,EXEMPLE client A,"Avenue Habib Bourguiba, Sousse",,,120,standard,08:00,17:00,10,45
+EX002,EXEMPLE client B,"Rue de la République, Monastir",35.7770,10.8260,80,frais,09:00,12:00,10,60

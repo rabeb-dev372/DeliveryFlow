@@ -1,0 +1,4 @@
+vehicle_id,name,kind,capacity_kg,cost_per_km,driver_day_cost,max_hours
+V1,Fourgonnette 1,standard,700,0.45,45.0,8
+V2,Fourgonnette 2,standard,700,0.45,45.0,8
+V3,Camion frigorifique 1,frigorifique,1000,0.75,50.0,8

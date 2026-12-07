@@ -1,0 +1,7 @@
+id,client,zone,lat,lon,charge_kg,revenu_tnd,statut
+CMD-001,Usine A,Sousse,35.83,10.60,120,60,En attente
+CMD-002,Boutique B,Msaken,35.73,10.58,80,45,En attente
+CMD-003,Laiterie C,Monastir,35.77,10.81,150,70,En attente
+CMD-004,Usine A,Hammam Sousse,35.86,10.60,60,35,En attente
+CMD-005,Boutique D,Kalaa,35.82,10.53,90,50,En attente
+CMD-006,Epicerie E,Skanes,35.75,10.76,40,25,En attente

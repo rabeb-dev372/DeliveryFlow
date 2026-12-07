@@ -1,0 +1,21 @@
+order_id,client,address,lat,lon,weight_kg,goods_type,tw_start,tw_end,service_min,price_tnd
+OT001,Usine textile,Akouda / Kantaoui - adresse fictive n°35,35.87375,10.57183,124,standard,08:00,17:00,11,29.5
+OT002,Usine textile,Sousse centre / Corniche - adresse fictive n°13,35.8243,10.63766,94,standard,12:00,15:00,9,22.7
+OT003,Boutique en ligne,Msaken - adresse fictive n°11,35.72812,10.57344,20,standard,08:00,11:00,6,27.4
+OT004,Laiterie (produits frais),Akouda / Kantaoui - adresse fictive n°25,35.86713,10.57424,126,frais,08:00,17:00,11,28.5
+OT005,Laiterie (produits frais),Sousse centre / Corniche - adresse fictive n°6,35.83029,10.62955,157,frais,11:00,14:00,12,25.9
+OT006,Laiterie (produits frais),Hammam Sousse / Chatt Meriem - adresse fictive n°15,35.86465,10.58961,89,frais,08:00,11:00,9,25.3
+OT007,Laiterie (produits frais),Msaken - adresse fictive n°24,35.74175,10.5788,137,frais,08:00,17:00,11,32.2
+OT008,Boutique en ligne,Sousse centre / Corniche - adresse fictive n°35,35.82011,10.64466,7,standard,09:00,12:00,5,18.2
+OT009,Laiterie (produits frais),Msaken - adresse fictive n°4,35.73303,10.58552,96,frais,14:00,17:00,9,30.9
+OT010,Usine textile,Sousse centre / Corniche - adresse fictive n°21,35.83072,10.63805,57,standard,12:00,15:00,7,20.9
+OT011,Boutique en ligne,Sousse centre / Corniche - adresse fictive n°16,35.81313,10.63697,12,standard,08:00,17:00,5,17.5
+OT012,Boutique en ligne,Msaken - adresse fictive n°15,35.72035,10.57735,40,standard,08:00,17:00,7,29.7
+OT013,Laiterie (produits frais),Kalaa Kebira - adresse fictive n°11,35.87076,10.5389,68,frais,08:00,17:00,8,27.9
+OT014,Boutique en ligne,Msaken - adresse fictive n°1,35.72808,10.58112,32,standard,12:00,15:00,6,28.0
+OT015,Laiterie (produits frais),Akouda / Kantaoui - adresse fictive n°28,35.87838,10.58004,127,frais,08:00,17:00,11,30.0
+OT016,Boutique en ligne,Sousse centre / Corniche - adresse fictive n°7,35.8352,10.63712,35,standard,12:00,15:00,6,19.9
+OT017,Boutique en ligne,Monastir - adresse fictive n°11,35.77401,10.83649,12,standard,08:00,17:00,5,43.9
+OT018,Usine textile,Hammam Sousse / Chatt Meriem - adresse fictive n°8,35.86154,10.58969,71,standard,08:00,17:00,8,23.8
+OT019,Boutique en ligne,Kalaa Kebira - adresse fictive n°37,35.87383,10.52683,6,standard,08:00,17:00,5,25.6
+OT020,Usine textile,Kalaa Kebira - adresse fictive n°9,35.87195,10.53725,127,standard,09:00,12:00,11,31.8
