@@ -1,22 +1,23 @@
+# Python / FastAPI
 __pycache__/
 *.py[cod]
 *.egg-info/
 venv/
 .venv/
+.pytest_cache/
 
+# Next.js / Frontend
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/build/
+frontend/.env*
 
+# Base de données locale & fichiers temporaires
 data/*.db
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
 *.sqlite3
-
-.env
-.env.*
-.vscode/
-.idea/
 *.png
 *.jpg
