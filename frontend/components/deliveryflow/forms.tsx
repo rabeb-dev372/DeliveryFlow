@@ -4,12 +4,10 @@ import { useRef, useState } from "react"
 import { FileUp, LoaderCircle, Plus, Upload } from "lucide-react"
 import type { Order } from "@/services/api-service"
 
-type FleetProps = { onOptimize: (config: { num_vehicles: number; capacity_kg: number; cost_per_km: number }) => Promise<void>; onUpload: (orders: Order[]) => Promise<void>; busy: boolean }
+type FleetProps = { onOptimize: (config: { time_limit_s: number }) => Promise<void>; onUpload: (orders: Order[]) => Promise<void>; busy: boolean }
 
 export function FleetConfigForm({ onOptimize, onUpload, busy }: FleetProps) {
-  const [numVehicles, setNumVehicles] = useState("")
-  const [capacity, setCapacity] = useState("")
-  const [cost, setCost] = useState("")
+  const [timeLimitS, setTimeLimitS] = useState("3")
   const [fileError, setFileError] = useState("")
   const fileRef = useRef<HTMLInputElement>(null)
   async function upload(file?: File) {
@@ -30,11 +28,10 @@ export function FleetConfigForm({ onOptimize, onUpload, busy }: FleetProps) {
   }
   return (
     <section className="panel config-panel">
-      <div className="panel-heading"><div><p className="eyebrow">PARAMÈTRES</p><h2>Configuration flotte</h2></div><span className="icon-tile"><Upload size={17} /></span></div>
-      <form className="fleet-form" onSubmit={(event) => { event.preventDefault(); void onOptimize({ num_vehicles: Number(numVehicles), capacity_kg: Number(capacity), cost_per_km: Number(cost) }) }}>
-        <label>Nombre de véhicules<input required min="1" type="number" value={numVehicles} onChange={(e) => setNumVehicles(e.target.value)} placeholder="Ex. 8" /></label>
-        <label>Capacité par véhicule (kg)<input required min="0.1" step="any" type="number" value={capacity} onChange={(e) => setCapacity(e.target.value)} placeholder="Ex. 500" /></label>
-        <label>Coût par kilomètre (TND)<input required min="0" step="any" type="number" value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex. 0,85" /></label>
+      <div className="panel-heading"><div><p className="eyebrow">PLANIFICATION</p><h2>Lancer l’optimisation</h2></div><span className="icon-tile"><Upload size={17} /></span></div>
+      <form className="fleet-form" onSubmit={(event) => { event.preventDefault(); void onOptimize({ time_limit_s: Math.min(60, Math.max(1, Number(timeLimitS) || 3)) }) }}>
+        <label>Temps limite du solveur (s)<input required min="1" max="60" type="number" value={timeLimitS} onChange={(e) => setTimeLimitS(e.target.value)} placeholder="3" /></label>
+        <p className="helper-text">Utilise les véhicules enregistrés dans votre flotte et les coordonnées du dépôt.</p>
         <button className="button-primary optimize-button" type="submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16} /> : null} Optimiser les tournées</button>
       </form>
       <div className="upload-divider"><span>ou importer les commandes</span></div>

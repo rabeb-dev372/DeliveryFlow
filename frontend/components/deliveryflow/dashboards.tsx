@@ -1,9 +1,11 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { ArrowDownRight, ArrowUpRight, Check, Clock3, MapPin, Package, Route as RouteIcon, Truck, X } from "lucide-react"
 import {
   apiService,
+  type AuthUser,
+  type DepotCoords,
   type FleetVehicle,
   type OptimizationResult,
   type Order,
@@ -26,29 +28,116 @@ const RouteMap = dynamic(() => import("./route-map").then((m) => m.RouteMap), {
 const colors = ["#2563EB", "#10B981", "#F59E0B", "#8B5CF6", "#EF4444", "#0891B2"]
 const money = (value: number) => new Intl.NumberFormat("fr-TN", { maximumFractionDigits: 2 }).format(value)
 
+const CITY_PRESETS: Array<{ label: string; lat: number; lon: number }> = [
+  { label: "Sousse", lat: 35.8256, lon: 10.6369 },
+  { label: "Monastir", lat: 35.7643, lon: 10.8113 },
+  { label: "Tunis", lat: 36.8065, lon: 10.1815 },
+]
+
 export function ManagerDashboard({
   result,
   orders,
+  currentUser,
+  depot,
+  onDepotChange,
   activeSection = "overview",
 }: {
   result: OptimizationResult | null
   orders: Order[]
+  currentUser?: AuthUser | null
+  depot?: DepotCoords
+  onDepotChange?: (coords: DepotCoords) => void
   activeSection?: "overview" | "routes" | "orders"
 }) {
   const [vehicles, setVehicles] = useState<FleetVehicle[]>([])
+  const [latInput, setLatInput] = useState<string>(String(depot?.depot_lat ?? 35.8256))
+  const [lonInput, setLonInput] = useState<string>(String(depot?.depot_lon ?? 10.6369))
+  const [savingDepot, setSavingDepot] = useState(false)
+  const [depotFeedback, setDepotFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null)
 
   const loadVehicles = useCallback(async () => {
     try {
-      const list = await apiService.getVehicles()
+      const list = await apiService.getVehicles(currentUser?.company_id)
       setVehicles(list)
     } catch (err) {
       console.error("Erreur lors du chargement de la flotte :", err)
     }
-  }, [])
+  }, [currentUser?.company_id])
 
   useEffect(() => {
     void loadVehicles()
   }, [loadVehicles])
+
+  useEffect(() => {
+    if (!currentUser?.username) return
+    let cancelled = false
+    apiService
+      .getDepot(currentUser.username, currentUser.company_id)
+      .then((saved) => {
+        if (cancelled) return
+        if (saved.depot_lat !== null && saved.depot_lon !== null) {
+          setLatInput(String(saved.depot_lat))
+          setLonInput(String(saved.depot_lon))
+          onDepotChange?.({ depot_lat: saved.depot_lat, depot_lon: saved.depot_lon })
+        }
+      })
+      .catch(() => {
+        // Conserve les coordonnées courantes si aucun dépôt n'est encore enregistré
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [currentUser?.username, currentUser?.company_id, onDepotChange])
+
+  useEffect(() => {
+    if (depot?.depot_lat !== undefined && depot?.depot_lat !== null) {
+      setLatInput(String(depot.depot_lat))
+    }
+    if (depot?.depot_lon !== undefined && depot?.depot_lon !== null) {
+      setLonInput(String(depot.depot_lon))
+    }
+  }, [depot?.depot_lat, depot?.depot_lon])
+
+  const applyPreset = (lat: number, lon: number, cityName: string) => {
+    setLatInput(String(lat))
+    setLonInput(String(lon))
+    setDepotFeedback({ type: "ok", text: `Position réglée sur ${cityName}.` })
+    onDepotChange?.({ depot_lat: lat, depot_lon: lon })
+  }
+
+  const handleSaveDepot = async () => {
+    const parsedLat = Number(latInput)
+    const parsedLon = Number(lonInput)
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLon)) {
+      setDepotFeedback({ type: "err", text: "Veuillez saisir une latitude et une longitude valides." })
+      return
+    }
+    if (parsedLat < -90 || parsedLat > 90 || parsedLon < -180 || parsedLon > 180) {
+      setDepotFeedback({ type: "err", text: "Coordonnées hors limites (-90..90 lat, -180..180 lon)." })
+      return
+    }
+
+    onDepotChange?.({ depot_lat: parsedLat, depot_lon: parsedLon })
+
+    if (!currentUser?.username) {
+      setDepotFeedback({ type: "ok", text: "Coordonnées appliquées pour l'optimisation en cours." })
+      return
+    }
+
+    setSavingDepot(true)
+    setDepotFeedback(null)
+    try {
+      await apiService.saveDepot(currentUser.username, parsedLat, parsedLon, currentUser.company_id)
+      setDepotFeedback({ type: "ok", text: "Dépôt enregistré pour votre société." })
+    } catch (err) {
+      setDepotFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Impossible d'enregistrer le dépôt.",
+      })
+    } finally {
+      setSavingDepot(false)
+    }
+  }
 
   const summary = result?.summary
   const stats = [
@@ -94,6 +183,63 @@ export function ManagerDashboard({
           </article>
         ))}
       </div>
+
+      <section className="panel depot-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="eyebrow">POINT DE DÉPART</p>
+            <h2>Coordonnées du dépôt</h2>
+          </div>
+          <div className="city-presets">
+            {CITY_PRESETS.map((city) => (
+              <button
+                type="button"
+                key={city.label}
+                className="city-preset-btn"
+                onClick={() => applyPreset(city.lat, city.lon, city.label)}
+              >
+                {city.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="depot-grid">
+          <label className="depot-field">
+            Latitude
+            <input
+              type="number"
+              step="any"
+              value={latInput}
+              onChange={(e) => setLatInput(e.target.value)}
+            />
+          </label>
+          <label className="depot-field">
+            Longitude
+            <input
+              type="number"
+              step="any"
+              value={lonInput}
+              onChange={(e) => setLonInput(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <button
+          type="button"
+          className="depot-save-btn"
+          disabled={savingDepot}
+          onClick={() => void handleSaveDepot()}
+        >
+          {savingDepot ? "Enregistrement…" : "Enregistrer le dépôt"}
+        </button>
+
+        {depotFeedback && (
+          <p className={depotFeedback.type === "err" ? "depot-feedback-err" : "depot-feedback-ok"}>
+            {depotFeedback.text}
+          </p>
+        )}
+      </section>
 
       <div
         id="section-tournees"
@@ -318,15 +464,49 @@ function StatusControl({
 export function DriverDashboard({
   routes,
   orders,
+  vehicles = [],
   onStatusChange,
 }: {
   routes: VehicleRoute[]
   orders: Order[]
+  vehicles?: FleetVehicle[]
   onStatusChange: (id: string, status: OrderStatus) => void
 }) {
-  const [vehicle, setVehicle] = useState(routes[0] ? String(routes[0].vehicle_id) : "")
-  const current = routes.find((route) => String(route.vehicle_id) === vehicle) ?? routes[0]
-  const stops = current?.stops ?? []
+  const vehicleOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>()
+    for (const v of vehicles) {
+      const id = String(v.id)
+      map.set(id, {
+        id,
+        label: v.name ? `${v.name} (${id})` : `Véhicule ${id}`,
+      })
+    }
+    for (const r of routes) {
+      const id = String(r.vehicle_id)
+      if (!map.has(id)) {
+        map.set(id, { id, label: `Véhicule ${id}` })
+      }
+    }
+    return Array.from(map.values())
+  }, [vehicles, routes])
+
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>("")
+
+  useEffect(() => {
+    if (!vehicleOptions.length) {
+      setSelectedVehicleId("")
+      return
+    }
+    if (!selectedVehicleId || !vehicleOptions.some((opt) => opt.id === selectedVehicleId)) {
+      setSelectedVehicleId(vehicleOptions[0].id)
+    }
+  }, [vehicleOptions, selectedVehicleId])
+
+  const currentRoute =
+    routes.find((route) => String(route.vehicle_id) === selectedVehicleId) ??
+    (routes.length === 1 ? routes[0] : undefined)
+  const stops = currentRoute?.stops ?? []
+
   return (
     <div className="driver-content">
       <div className="driver-header panel">
@@ -339,26 +519,30 @@ export function DriverDashboard({
           Mon véhicule
           <select
             aria-label="Sélectionner un véhicule"
-            value={current ? String(current.vehicle_id) : ""}
-            onChange={(e) => setVehicle(e.target.value)}
-            disabled={!routes.length}
+            value={selectedVehicleId}
+            onChange={(e) => setSelectedVehicleId(e.target.value)}
+            disabled={!vehicleOptions.length}
           >
             <option value="" disabled>
-              Choisir un véhicule
+              {vehicleOptions.length ? "Choisir un véhicule" : "Aucun véhicule disponible"}
             </option>
-            {routes.map((route) => (
-              <option key={String(route.vehicle_id)} value={String(route.vehicle_id)}>
-                Véhicule {route.vehicle_id}
+            {vehicleOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
               </option>
             ))}
           </select>
         </label>
       </div>
-      {!current ? (
+      {!currentRoute ? (
         <div className="panel driver-empty">
           <Truck size={28} />
           <strong>Aucune tournée assignée</strong>
-          <span>Les tournées apparaîtront ici après leur optimisation.</span>
+          <span>
+            {vehicleOptions.length
+              ? "Aucune tournée optimisée n’est encore assignée à ce véhicule."
+              : "Les véhicules et tournées apparaîtront ici dès qu’ils seront enregistrés et optimisés."}
+          </span>
         </div>
       ) : (
         <>
@@ -366,21 +550,21 @@ export function DriverDashboard({
             <div className="driver-summary-item">
               <RouteIcon size={18} />
               <span>
-                <strong>{money(current.distance_km)} km</strong>
+                <strong>{money(currentRoute.distance_km)} km</strong>
                 <small>Distance</small>
               </span>
             </div>
             <div className="driver-summary-item">
               <MapPin size={18} />
               <span>
-                <strong>{current.stops.length} arrêts</strong>
+                <strong>{currentRoute.stops.length} arrêts</strong>
                 <small>Livraisons</small>
               </span>
             </div>
             <div className="driver-summary-item">
               <Clock3 size={18} />
               <span>
-                <strong>{money(current.est_hours)} h</strong>
+                <strong>{money(currentRoute.est_hours)} h</strong>
                 <small>Durée estimée</small>
               </span>
             </div>
@@ -392,10 +576,10 @@ export function DriverDashboard({
                 <h2>Mon itinéraire</h2>
               </div>
               <span className="live-chip">
-                <span /> Véhicule {current.vehicle_id}
+                <span /> Véhicule {currentRoute.vehicle_id}
               </span>
             </div>
-            <RouteMap routes={[current]} />
+            <RouteMap routes={[currentRoute]} />
           </section>
           <section className="stops-section">
             <div className="section-title">

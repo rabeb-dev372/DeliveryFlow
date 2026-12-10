@@ -111,10 +111,10 @@ export function AddDriverCard({ vehicles, onDriverCreated }: AddDriverCardProps)
             <input
               type="password"
               required
-              minLength={4}
+              minLength={8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
+              placeholder="Min. 8 caractères"
               className="w-full rounded-xl border border-[#e6dff0] bg-[#faf8fc] px-3 py-2 text-sm text-[#1e1926] outline-none transition focus:border-[#7e22ce] focus:bg-white focus:ring-4 focus:ring-[#f3e8ff]"
             />
           </div>

@@ -45,7 +45,7 @@ def empty_vehicles() -> pd.DataFrame:
 STATE_DEFAULTS = {
     "orders_df": pd.DataFrame(), "vehicles_base": empty_vehicles(),
     "vehicles_df": empty_vehicles(), "load_messages": [], "info_messages": [],
-    "veh_version": 0, "plans": {}, "db": None, "plan_sig": None, "plan_inst": None,
+    "veh_version": 0, "plans": {}, "db": None, "company_id": 1, "plan_sig": None, "plan_inst": None,
     "depot_lat": DEFAULT_DEPOT.lat, "depot_lon": DEFAULT_DEPOT.lon,
     "depot_name": "Dépôt", "depot_addr": "", "depot_msg": None,
 }
@@ -60,7 +60,7 @@ def get_geocoder() -> Geocoder:
 
 
 def reset_results() -> None:
-    ss.plans, ss.db, ss.plan_sig, ss.plan_inst = {}, None, None, None
+    ss.plans, ss.db, ss.company_id, ss.plan_sig, ss.plan_inst = {}, None, 1, None, None
 
 
 def load_demo(n: int, seed: int) -> None:
@@ -279,7 +279,8 @@ with tabs[2]:
             }
             ss.plan_sig, ss.plan_inst = sig, inst
             ss.db = TrackingDB()
-            ss.db.load_instance(inst)
+            ss.company_id = ss.db.ensure_default_company()
+            ss.db.load_instance(ss.company_id, inst)
         stale = False
     if stale:
         st.warning("Les données ou paramètres ont changé depuis le dernier calcul : "
@@ -327,43 +328,43 @@ with tabs[4]:
     if not ss.get("plans"):
         st.info("Calculez d'abord les tournées.")
     else:
-        db, opt_plan = ss.db, ss.plans[SOLVER_NAME]
+        db, cid, opt_plan = ss.db, ss.company_id, ss.plans[SOLVER_NAME]
         a, b = st.columns(2)
         if a.button("Enregistrer le plan optimisé (statut « planifiée »)", key="btn_save"):
-            db.save_plan(opt_plan, dt.date.today())
-            st.success(f"{db.mark_planned(opt_plan)} commande(s) planifiée(s).")
+            db.save_plan(cid, opt_plan, dt.date.today())
+            st.success(f"{db.mark_planned(cid, opt_plan)} commande(s) planifiée(s).")
         fail_p = b.slider("Probabilité d'échec simulée", 0.0, 0.5, 0.1, 0.05, key="fail_p")
         if b.button("Simuler la journée de livraison", key="btn_sim"):
-            res = db.simulate_execution(opt_plan, dt.date.today(), fail_p, seed=1)
+            res = db.simulate_execution(cid, opt_plan, dt.date.today(), fail_p, seed=1)
             st.success(f"Simulation : {res['livree']} livrée(s), {res['echec']} échec(s).")
-        counts = db.counts()
+        counts = db.counts(cid)
         cols = st.columns(len(counts))
         for col, (k, v) in zip(cols, counts.items()):
             col.metric(STATUS_LABELS[k], v)
-        statuses = db.statuses()
+        statuses = db.statuses(cid)
         st.dataframe(statuses.assign(status=statuses["status"].map(STATUS_LABELS)),
                      use_container_width=True, hide_index=True)
 
         st.markdown("**Changer un statut à la main**")
         oid = st.selectbox("Commande", statuses["order_id"].tolist(), key="sel_order")
-        nxt = db.allowed_next(oid)
+        nxt = db.allowed_next(cid, oid)
         c1, c2, c3 = st.columns([2, 2, 1])
-        c1.write(f"Statut actuel : **{STATUS_LABELS[db.status(oid)]}**")
+        c1.write(f"Statut actuel : **{STATUS_LABELS[db.status(cid, oid)]}**")
         if nxt:
             new_status = c2.selectbox("Nouveau statut", nxt,
                                       format_func=lambda x: STATUS_LABELS[x], key="sel_new")
             note = st.text_input("Motif / remarque (facultatif)", key="note")
             if c3.button("Appliquer", key="btn_apply"):
                 try:
-                    db.transition(oid, new_status, note)
+                    db.transition(cid, oid, new_status, note)
                     st.rerun()
                 except InvalidTransition as exc:
                     st.error(str(exc))
         else:
             c2.info("Statut final : aucune transition possible.")
         st.markdown("**Historique horodaté de la commande**")
-        st.dataframe(db.history(oid), use_container_width=True, hide_index=True)
-        proof = db.delivery_proof()
+        st.dataframe(db.history(cid, oid), use_container_width=True, hide_index=True)
+        proof = db.delivery_proof(cid)
         if not proof.empty:
             st.download_button("Télécharger les preuves de livraison (CSV)",
                                proof.to_csv(index=False).encode("utf-8"),
@@ -393,7 +394,7 @@ with tabs[5]:
         if not rt.empty:
             st.bar_chart(rt.set_index("Véhicule")[["Coût (TND)", "Revenu (TND)"]])
         if ss.db is not None:
-            c = ss.db.counts()
+            c = ss.db.counts(ss.company_id)
             done = c["livree"] + c["echec"]
             if done:
                 st.metric("Taux de livraison réussie (suivi)", f"{100 * c['livree'] / done:.0f} %")

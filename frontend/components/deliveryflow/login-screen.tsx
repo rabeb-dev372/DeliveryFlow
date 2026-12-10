@@ -9,9 +9,10 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
-  const [mode, setMode] = useState<"login" | "register" | "forgot">("login")
+  const [mode, setMode] = useState<"login" | "register" | "change">("login")
   const [companyName, setCompanyName] = useState("")
   const [username, setUsername] = useState("")
+  const [oldPassword, setOldPassword] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
   const [resetSuccess, setResetSuccess] = useState(false)
@@ -19,12 +20,13 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
 
-  const switchMode = (nextMode: "login" | "register" | "forgot") => {
+  const switchMode = (nextMode: "login" | "register" | "change") => {
     setMode(nextMode)
     setError(null)
     setSuccessMessage(null)
     setResetSuccess(false)
-    if (nextMode === "forgot") {
+    setOldPassword("")
+    if (nextMode === "change") {
       setPassword("")
       setConfirmPassword("")
     }
@@ -39,9 +41,14 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
     try {
       const cleanUsername = username.trim()
 
-      if (mode === "forgot") {
-        if (!cleanUsername) {
-          setError("Veuillez saisir votre adresse email ou identifiant.")
+      if (mode === "change") {
+        if (!cleanUsername || !oldPassword) {
+          setError("Veuillez saisir votre identifiant et votre mot de passe actuel.")
+          setLoading(false)
+          return
+        }
+        if (password.length < 8) {
+          setError("Le nouveau mot de passe doit contenir au moins 8 caractères.")
           setLoading(false)
           return
         }
@@ -50,11 +57,13 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           setLoading(false)
           return
         }
-        await apiService.resetPassword(cleanUsername, password)
+        const authUser = await apiService.login(cleanUsername, oldPassword)
+        await apiService.changePassword(authUser.id, oldPassword, password)
         setResetSuccess(true)
         setSuccessMessage(
           `Mot de passe mis à jour pour « ${cleanUsername} ». Vous pouvez maintenant vous connecter.`
         )
+        setOldPassword("")
         setPassword("")
         setConfirmPassword("")
         return
@@ -64,6 +73,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
         await apiService.register({
           username: cleanUsername,
           password,
+          company_name: companyName.trim(),
           full_name: companyName.trim() || cleanUsername,
           role: "societe",
         })
@@ -93,12 +103,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 ? "Connexion"
                 : mode === "register"
                   ? "Inscription société"
-                  : "Mot de passe oublié"}
+                  : "Changer le mot de passe"}
             </h1>
           </div>
         </div>
 
-        {mode !== "forgot" ? (
+        {mode !== "change" ? (
           <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl border border-[#e6dff0] bg-[#faf8fc] p-1">
             <button
               type="button"
@@ -127,8 +137,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           </div>
         ) : (
           <p className="mb-4 text-xs leading-relaxed text-[#5b5368]">
-            Entrez l&apos;adresse email ou l&apos;identifiant associé à votre compte ainsi que
-            votre nouveau mot de passe.
+            Entrez votre identifiant, votre mot de passe actuel et votre nouveau mot de passe
+            (8 caractères minimum).
           </p>
         )}
 
@@ -155,7 +165,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             </div>
           )}
 
-          {!(mode === "forgot" && resetSuccess) && (
+          {!(mode === "change" && resetSuccess) && (
             <>
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-[#5b5368]">
@@ -172,25 +182,47 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder={
-                      mode === "forgot" ? "ex. crc@gmail.com ou crc" : "contact@societe.com"
+                      mode === "change" ? "ex. crc@gmail.com ou crc" : "contact@societe.com"
                     }
                     className="w-full rounded-xl border border-[#e6dff0] bg-[#faf8fc] py-2.5 pr-3 pl-9 text-sm text-[#1e1926] placeholder:text-[#c4bbd4] outline-none transition focus:border-[#7e22ce] focus:bg-white focus:ring-4 focus:ring-[#f3e8ff]"
                   />
                 </div>
               </div>
 
+              {mode === "change" && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-[#5b5368]">
+                    Mot de passe actuel
+                  </label>
+                  <div className="relative">
+                    <Lock
+                      size={16}
+                      className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[#a39bb2]"
+                    />
+                    <input
+                      type="password"
+                      required
+                      value={oldPassword}
+                      onChange={(e) => setOldPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[#e6dff0] bg-[#faf8fc] py-2.5 pr-3 pl-9 text-sm text-[#1e1926] placeholder:text-[#c4bbd4] outline-none transition focus:border-[#7e22ce] focus:bg-white focus:ring-4 focus:ring-[#f3e8ff]"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="block text-xs font-semibold text-[#5b5368]">
-                    {mode === "forgot" ? "Nouveau mot de passe" : "Mot de passe"}
+                    {mode === "change" ? "Nouveau mot de passe" : "Mot de passe"}
                   </label>
                   {mode === "login" && (
                     <button
                       type="button"
-                      onClick={() => switchMode("forgot")}
+                      onClick={() => switchMode("change")}
                       className="text-xs font-semibold text-[#7e22ce] transition hover:text-[#6b21a8] hover:underline"
                     >
-                      Mot de passe oublié ?
+                      Changer le mot de passe ?
                     </button>
                   )}
                 </div>
@@ -202,16 +234,16 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   <input
                     type="password"
                     required
-                    minLength={4}
+                    minLength={mode === "login" ? 1 : 8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder={mode === "login" ? "••••••••" : "Min. 8 caractères"}
                     className="w-full rounded-xl border border-[#e6dff0] bg-[#faf8fc] py-2.5 pr-3 pl-9 text-sm text-[#1e1926] placeholder:text-[#c4bbd4] outline-none transition focus:border-[#7e22ce] focus:bg-white focus:ring-4 focus:ring-[#f3e8ff]"
                   />
                 </div>
               </div>
 
-              {mode === "forgot" && (
+              {mode === "change" && (
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold text-[#5b5368]">
                     Confirmer le mot de passe <span className="font-normal text-[#a39bb2]">(optionnel)</span>
@@ -223,10 +255,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                     />
                     <input
                       type="password"
-                      minLength={4}
+                      minLength={8}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••"
+                      placeholder="Min. 8 caractères"
                       className="w-full rounded-xl border border-[#e6dff0] bg-[#faf8fc] py-2.5 pr-3 pl-9 text-sm text-[#1e1926] placeholder:text-[#c4bbd4] outline-none transition focus:border-[#7e22ce] focus:bg-white focus:ring-4 focus:ring-[#f3e8ff]"
                     />
                   </div>
@@ -247,7 +279,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             </div>
           )}
 
-          {!(mode === "forgot" && resetSuccess) && (
+          {!(mode === "change" && resetSuccess) && (
             <button
               type="submit"
               disabled={loading}
@@ -266,11 +298,11 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                   ? "Se connecter"
                   : mode === "register"
                     ? "S'inscrire"
-                    : "Réinitialiser le mot de passe"}
+                    : "Mettre à jour le mot de passe"}
             </button>
           )}
 
-          {mode === "forgot" && (
+          {mode === "change" && (
             <button
               type="button"
               onClick={() => switchMode("login")}

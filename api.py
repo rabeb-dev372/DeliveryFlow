@@ -1,23 +1,6 @@
 """API HTTP de DeliveryFlow (FastAPI) : relie le front Next.js au noyau Python (core/).
 
-Contrat repris de `services/api-service.ts` du front :
-    GET   /api/orders                 liste des commandes
-    POST  /api/orders                 REMPLACE la liste des commandes
-    PATCH /api/orders/{id}/status     change le statut (historique horodaté = preuve)
-    POST  /api/optimize               calcule les tournées (OR-Tools)
-    POST  /api/login                  authentification (rôles 'societe' / 'livreur')
-    POST  /api/register               inscription d'un utilisateur
-    POST  /api/users                  création d'un utilisateur (ex. compte livreur)
-    POST  /api/reset-password         réinitialisation du mot de passe
-    GET   /api/depot                  récupère le dépôt enregistré d'un utilisateur
-    PUT   /api/depot                  enregistre le dépôt d'un utilisateur
-    GET   /api/vehicles               liste des véhicules de la flotte
-    POST  /api/vehicles               ajoute un véhicule (id, nom, capacité, coûts)
-    PUT   /api/vehicles/{id}          modifie un véhicule
-    DELETE /api/vehicles/{id}         supprime un véhicule (refusé si un livreur lui est rattaché)
-Ajouts : GET /api/proof (preuves de livraison), GET /api/health.
-
-Lancement :  uvicorn api:app --port 8000
+Lancement :  uvicorn api:app --reload --host 127.0.0.1 --port 8000
 """
 from __future__ import annotations
 
@@ -27,7 +10,7 @@ from datetime import date
 from threading import Lock
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
@@ -38,7 +21,6 @@ from core.tracking import DEFAULT_DB_PATH, STATUS_LABELS, TRANSITIONS, TrackingD
 
 Statut = Literal["En attente", "En route", "Livré", "Échec"]
 Role = Literal["societe", "livreur"]
-# Le front ne connaît pas « Planifiée » : elle s'affiche « En attente ».
 TO_DB = {"En attente": "en_attente", "En route": "en_route", "Livré": "livree", "Échec": "echec"}
 FROM_DB = {
     "en_attente": "En attente",
@@ -78,7 +60,7 @@ class VehicleBase(BaseModel):
 
 
 class VehicleIn(VehicleBase):
-    id: str = Field(min_length=1, max_length=30)  # matricule ou code, ex. "123 TUN 4567"
+    id: str = Field(min_length=1, max_length=30)
 
     @field_validator("id")
     @classmethod
@@ -90,11 +72,11 @@ class VehicleIn(VehicleBase):
 
 
 class OptimizeIn(BaseModel):
-    # La flotte (nombre, capacités, coûts) vient maintenant de la base : voir /api/vehicles.
     orders: list[OrderIn]
     depot_lat: float | None = Field(default=None, ge=-90, le=90)
     depot_lon: float | None = Field(default=None, ge=-180, le=180)
     time_limit_s: int = Field(default=3, ge=1, le=60)
+    company_id: int | None = None
 
 
 class StatusIn(BaseModel):
@@ -106,35 +88,53 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1)
 
 
-class ResetPasswordRequest(BaseModel):
-    username: str = Field(min_length=1)
-    new_password: str = Field(min_length=4)
+class ChangePasswordIn(BaseModel):
+    user_id: int = Field(gt=0)
+    old_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=8)
 
 
 class DepotIn(BaseModel):
-    username: str = Field(min_length=1)
+    username: str = ""
     depot_lat: float = Field(ge=-90, le=90)
     depot_lon: float = Field(ge=-180, le=180)
+    company_id: int | None = None
+
+
+class RegisterCompanyIn(BaseModel):
+    company_name: str = Field(min_length=1)
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=8)
+    full_name: str = ""
+
+
+class RegisterDriverIn(BaseModel):
+    join_code: str = Field(min_length=1)
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=8)
+    full_name: str = ""
 
 
 class CreateUserIn(BaseModel):
     username: str = Field(min_length=1)
-    password: str = Field(min_length=4)
-    role: Role
-    full_name: str = Field(min_length=1)
+    password: str = Field(default="Driver1234", min_length=8)
+    full_name: str = ""
+    role: Role = "livreur"
+    join_code: str = ""
     vehicle_id: str | None = None
 
 
 class RegisterIn(BaseModel):
     username: str = Field(min_length=1)
-    password: str = Field(min_length=4)
+    password: str = Field(min_length=8)
     full_name: str = ""
     role: Role = "societe"
+    company_name: str = ""
+    join_code: str = ""
     vehicle_id: str | None = None
 
 
 def _path(current: str, target: str) -> list[str] | None:
-    """Plus court chemin dans la machine à états (ex. en_attente -> planifiee -> en_route)."""
     if current == target:
         return []
     seen, queue = {current}, deque([(current, [])])
@@ -150,8 +150,15 @@ def _path(current: str, target: str) -> list[str] | None:
     return None
 
 
+def _resolve_company_id(header_cid: int | None, body_cid: int | None = None) -> int:
+    cid = header_cid if header_cid is not None else body_cid
+    if cid is None or cid <= 0:
+        raise HTTPException(400, "Identifiant de société (company_id) requis.")
+    return cid
+
+
 def create_app(db_path: str | None = None) -> FastAPI:
-    app = FastAPI(title="DeliveryFlow API", version="1.0")
+    app = FastAPI(title="DeliveryFlow API", version="1.1")
     origins = os.environ.get("DELIVERYFLOW_CORS", "http://localhost:3000,http://127.0.0.1:3000")
     app.add_middleware(
         CORSMiddleware,
@@ -163,21 +170,34 @@ def create_app(db_path: str | None = None) -> FastAPI:
     lock = Lock()
     app.state.db = db
 
-    def upsert(o: OrderIn) -> None:
+    def upsert_order(company_id: int, o: OrderIn) -> None:
         c = db.conn
-        c.execute("INSERT OR IGNORE INTO clients(name) VALUES (?)", (o.client,))
-        cid = c.execute("SELECT id FROM clients WHERE name=?", (o.client,)).fetchone()[0]
-        exists = c.execute("SELECT 1 FROM transport_orders WHERE order_id=?", (o.id,)).fetchone()
+        c.execute(
+            "INSERT OR IGNORE INTO clients(company_id, name) VALUES (?,?)",
+            (company_id, o.client),
+        )
+        cid = c.execute(
+            "SELECT id FROM clients WHERE company_id=? AND name=?",
+            (company_id, o.client),
+        ).fetchone()[0]
+        exists = c.execute(
+            "SELECT 1 FROM transport_orders WHERE company_id=? AND order_id=?",
+            (company_id, o.id),
+        ).fetchone()
         if exists:
             c.execute(
                 "UPDATE transport_orders SET client_id=?, address=?, lat=?, lon=?, "
-                "weight_kg=?, price_tnd=? WHERE order_id=?",
-                (cid, o.zone, o.lat, o.lon, o.charge_kg, o.revenu_tnd, o.id),
+                "weight_kg=?, price_tnd=? WHERE company_id=? AND order_id=?",
+                (cid, o.zone, o.lat, o.lon, o.charge_kg, o.revenu_tnd, company_id, o.id),
             )
         else:
             c.execute(
-                "INSERT INTO transport_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,'en_attente')",
+                "INSERT INTO transport_orders("
+                "company_id, order_id, client_id, address, lat, lon, weight_kg, goods_type, "
+                "tw_start, tw_end, service_min, price_tnd, status"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'en_attente')",
                 (
+                    company_id,
                     o.id,
                     cid,
                     o.zone,
@@ -193,21 +213,24 @@ def create_app(db_path: str | None = None) -> FastAPI:
             )
         c.commit()
 
-    def move_to(order_id: str, target: str, note: str) -> None:
-        path = _path(db.status(order_id), target)
+    def move_to(company_id: int, order_id: str, target: str, note: str) -> None:
+        path = _path(db.status(company_id, order_id), target)
         if path is None:
             raise HTTPException(
                 409,
-                f"Changement impossible : {STATUS_LABELS[db.status(order_id)]} "
+                f"Changement impossible : {STATUS_LABELS[db.status(company_id, order_id)]} "
                 f"→ {STATUS_LABELS[target]} (une commande livrée est définitive).",
             )
         for step in path:
-            db.transition(order_id, step, note)
+            db.transition(company_id, order_id, step, note)
 
-    def list_orders() -> list[dict]:
+    def list_orders(company_id: int) -> list[dict]:
         rows = db.conn.execute(
             "SELECT o.order_id, c.name, o.address, o.lat, o.lon, o.weight_kg, o.price_tnd, o.status "
-            "FROM transport_orders o JOIN clients c ON c.id=o.client_id ORDER BY o.rowid"
+            "FROM transport_orders o "
+            "JOIN clients c ON c.id=o.client_id AND c.company_id=o.company_id "
+            "WHERE o.company_id=? ORDER BY o.rowid",
+            (company_id,),
         ).fetchall()
         return [
             {
@@ -224,8 +247,9 @@ def create_app(db_path: str | None = None) -> FastAPI:
         ]
 
     @app.get("/api/health")
-    def health():
-        return {"status": "ok", "orders": len(list_orders())}
+    def health(x_company_id: int | None = Header(default=None)):
+        count = len(list_orders(x_company_id)) if x_company_id else 0
+        return {"status": "ok", "orders": count}
 
     @app.post("/api/login")
     def login(body: LoginIn):
@@ -235,126 +259,168 @@ def create_app(db_path: str | None = None) -> FastAPI:
             raise HTTPException(401, "Identifiant ou mot de passe invalide.")
         return user
 
+    @app.post("/api/register/company", status_code=201)
+    def register_company_endpoint(body: RegisterCompanyIn):
+        with lock:
+            try:
+                return db.register_company(
+                    company_name=body.company_name,
+                    username=body.username,
+                    password=body.password,
+                    full_name=body.full_name,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+
+    @app.post("/api/register/driver", status_code=201)
+    def register_driver_endpoint(body: RegisterDriverIn):
+        with lock:
+            try:
+                return db.register_driver(
+                    join_code=body.join_code,
+                    username=body.username,
+                    password=body.password,
+                    full_name=body.full_name,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+
     @app.post("/api/register", status_code=201)
     def register(body: RegisterIn):
-        if body.role == "livreur" and not body.vehicle_id:
-            raise HTTPException(400, "Un compte livreur doit préciser un identifiant de véhicule.")
-        if body.role == "livreur" and not db.vehicle_exists(body.vehicle_id.strip()):
-            raise HTTPException(
-                422, f"Le véhicule « {body.vehicle_id.strip()} » n'existe pas : ajoutez-le d'abord."
-            )
         with lock:
             try:
-                user = db.register_user(
+                if body.role == "livreur":
+                    return db.register_driver(
+                        join_code=body.join_code,
+                        username=body.username,
+                        password=body.password,
+                        full_name=body.full_name,
+                        vehicle_id=body.vehicle_id,
+                    )
+                company_title = body.company_name.strip() or body.full_name.strip() or body.username.strip()
+                return db.register_company(
+                    company_name=company_title,
                     username=body.username,
                     password=body.password,
-                    role=body.role,
                     full_name=body.full_name,
-                    vehicle_id=body.vehicle_id.strip() if body.vehicle_id else None,
                 )
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
-        return user
 
     @app.post("/api/users", status_code=201)
-    def create_user(body: CreateUserIn):
-        if body.role == "livreur" and not body.vehicle_id:
-            raise HTTPException(400, "Un compte livreur doit préciser un identifiant de véhicule.")
-        if body.role == "livreur" and not db.vehicle_exists(body.vehicle_id.strip()):
-            raise HTTPException(
-                422, f"Le véhicule « {body.vehicle_id.strip()} » n'existe pas : ajoutez-le d'abord."
-            )
+    def create_user(body: CreateUserIn, x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
         with lock:
+            join_code = body.join_code.strip()
+            if not join_code and hasattr(db, "conn"):
+                try:
+                    row = db.conn.execute(
+                        "SELECT join_code FROM companies WHERE id=?",
+                        (cid,),
+                    ).fetchone()
+                    if row and row[0]:
+                        join_code = row[0]
+                except Exception:
+                    join_code = ""
             try:
-                user = db.register_user(
+                return db.register_driver(
+                    join_code=join_code,
                     username=body.username,
                     password=body.password,
-                    role=body.role,
                     full_name=body.full_name,
-                    vehicle_id=body.vehicle_id.strip() if body.vehicle_id else None,
+                    vehicle_id=body.vehicle_id,
                 )
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
-        return {"status": "ok", "user": user, "username": user["username"], "role": user["role"]}
 
-    @app.post("/api/reset-password")
-    def reset_password_endpoint(payload: ResetPasswordRequest):
-        clean_username = payload.username.strip()
-        if not clean_username:
-            raise HTTPException(400, "Identifiant requis.")
+    @app.post("/api/change-password")
+    def change_password_endpoint(body: ChangePasswordIn):
         with lock:
-            reset_fn = getattr(db, "reset_password", None) or getattr(db, "reset_user_password", None)
-            if reset_fn is None:
-                raise HTTPException(
-                    500,
-                    "Méthode de réinitialisation absente dans TrackingDB.",
-                )
-            updated = bool(reset_fn(clean_username, payload.new_password))
-        if not updated:
-            raise HTTPException(404, "Identifiant introuvable.")
+            try:
+                ok = db.change_password(body.user_id, body.old_password, body.new_password)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        if not ok:
+            raise HTTPException(401, "Ancien mot de passe invalide ou utilisateur introuvable.")
         return {"status": "ok", "message": "Mot de passe mis à jour."}
 
     @app.get("/api/depot")
-    def get_depot(username: str):
-        clean_username = username.strip()
-        if not clean_username:
-            raise HTTPException(400, "Identifiant requis.")
-        get_fn = getattr(db, "get_user_depot", None)
-        if get_fn is None:
-            return {"depot_lat": None, "depot_lon": None}
-        depot = get_fn(clean_username)
-        if not depot:
-            return {"depot_lat": None, "depot_lon": None}
-        return depot
+    def get_depot(
+        username: str | None = Query(default=None),
+        x_company_id: int | None = Header(default=None),
+    ):
+        cid = _resolve_company_id(x_company_id)
+        get_fn = getattr(db, "get_depot", None) or getattr(db, "get_user_depot", None)
+        if callable(get_fn):
+            try:
+                res = get_fn(cid, username) if username else get_fn(cid)
+                if res:
+                    return res
+            except TypeError:
+                if username:
+                    res = get_fn(username.strip())
+                    if res:
+                        return res
+        return {"depot_lat": None, "depot_lon": None}
 
     @app.put("/api/depot")
-    def save_depot(body: DepotIn):
-        clean_username = body.username.strip()
+    def save_depot(
+        body: DepotIn,
+        x_company_id: int | None = Header(default=None),
+    ):
+        cid = _resolve_company_id(x_company_id, body.company_id)
         with lock:
-            set_fn = getattr(db, "set_user_depot", None)
-            if set_fn is None:
-                raise HTTPException(500, "Méthode set_user_depot absente dans TrackingDB.")
-            updated = bool(set_fn(clean_username, body.depot_lat, body.depot_lon))
-        if not updated:
-            raise HTTPException(404, "Utilisateur introuvable.")
+            ok = db.save_depot(cid, body.depot_lat, body.depot_lon)
+        if not ok:
+            raise HTTPException(404, f"Société introuvable : {cid}")
         return {
             "status": "ok",
-            "username": clean_username,
+            "company_id": cid,
+            "username": body.username.strip().lower(),
             "depot_lat": body.depot_lat,
             "depot_lon": body.depot_lon,
         }
 
     # ------------------------------------------------------------ flotte
     @app.get("/api/vehicles")
-    def get_vehicles():
-        return db.list_vehicles()
+    def get_vehicles(x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
+        return db.list_vehicles(cid)
 
     @app.post("/api/vehicles", status_code=201)
-    def add_vehicle(v: VehicleIn):
+    def add_vehicle(v: VehicleIn, x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
         with lock:
-            if db.vehicle_exists(v.id):
+            if db.vehicle_exists(cid, v.id):
                 raise HTTPException(409, f"Le véhicule « {v.id} » existe déjà.")
             db.add_vehicle(
-                v.id, v.name.strip(), v.capacity_kg, v.cost_per_km, v.driver_day_cost, v.max_hours
+                cid, v.id, v.name.strip(), v.capacity_kg, v.cost_per_km, v.driver_day_cost,
+                v.max_hours, v.kind,
             )
         return {"id": v.id}
 
     @app.put("/api/vehicles/{vehicle_id}")
-    def update_vehicle(vehicle_id: str, v: VehicleBase):
+    def update_vehicle(
+        vehicle_id: str,
+        v: VehicleBase,
+        x_company_id: int | None = Header(default=None),
+    ):
+        cid = _resolve_company_id(x_company_id)
         with lock:
             ok = db.update_vehicle(
-                vehicle_id, v.name.strip(), v.capacity_kg, v.cost_per_km, v.driver_day_cost,
-                v.max_hours,
+                cid, vehicle_id, v.name.strip(), v.capacity_kg, v.cost_per_km, v.driver_day_cost,
+                v.max_hours, v.kind,
             )
         if not ok:
             raise HTTPException(404, f"Véhicule inconnu : {vehicle_id}")
         return {"id": vehicle_id}
 
     @app.delete("/api/vehicles/{vehicle_id}")
-    def delete_vehicle(vehicle_id: str):
+    def delete_vehicle(vehicle_id: str, x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
         with lock:
             try:
-                ok = db.delete_vehicle(vehicle_id)
+                ok = db.delete_vehicle(cid, vehicle_id)
             except VehicleInUse as e:
                 raise HTTPException(409, str(e))
         if not ok:
@@ -362,62 +428,84 @@ def create_app(db_path: str | None = None) -> FastAPI:
         return {"deleted": vehicle_id}
 
     @app.get("/api/orders")
-    def get_orders():
-        return list_orders()
+    def get_orders(x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
+        return list_orders(cid)
 
+    @app.get("/api/routes")
+    def getRoutes(x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
+        return db.get_latest_plan(cid)
     @app.post("/api/orders")
-    def save_orders(orders: list[OrderIn]):
+    def save_orders(orders: list[OrderIn], x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
         ids = [o.id for o in orders]
         dup = sorted({i for i in ids if ids.count(i) > 1})
         if dup:
             raise HTTPException(422, f"Références en double : {', '.join(dup)}")
         with lock:
             keep = set(ids)
-            for (oid,) in db.conn.execute("SELECT order_id FROM transport_orders").fetchall():
+            for (oid,) in db.conn.execute(
+                "SELECT order_id FROM transport_orders WHERE company_id=?",
+                (cid,),
+            ).fetchall():
                 if oid not in keep:
-                    db.conn.execute("DELETE FROM transport_orders WHERE order_id=?", (oid,))
+                    db.conn.execute(
+                        "DELETE FROM transport_orders WHERE company_id=? AND order_id=?",
+                        (cid, oid),
+                    )
             db.conn.commit()
             for o in orders:
                 new = not db.conn.execute(
-                    "SELECT 1 FROM transport_orders WHERE order_id=?", (o.id,)
+                    "SELECT 1 FROM transport_orders WHERE company_id=? AND order_id=?",
+                    (cid, o.id),
                 ).fetchone()
-                upsert(o)
-                # statut fourni à l'import : seulement pour une nouvelle commande
+                upsert_order(cid, o)
                 if new and o.statut != "En attente":
-                    move_to(o.id, TO_DB[o.statut], "import")
+                    move_to(cid, o.id, TO_DB[o.statut], "import")
         return {"saved": len(orders)}
 
     @app.patch("/api/orders/{order_id}/status")
-    def set_status(order_id: str, body: StatusIn):
+    def set_status(
+        order_id: str,
+        body: StatusIn,
+        x_company_id: int | None = Header(default=None),
+    ):
+        cid = _resolve_company_id(x_company_id)
         with lock:
             try:
-                db.status(order_id)
+                db.status(cid, order_id)
             except KeyError:
                 raise HTTPException(404, f"Commande inconnue : {order_id}")
-            if FROM_DB[db.status(order_id)] == body.statut and body.statut != "En attente":
+            if FROM_DB[db.status(cid, order_id)] == body.statut and body.statut != "En attente":
                 return {"id": order_id, "statut": body.statut}
-            move_to(order_id, TO_DB[body.statut], "API")
-            return {"id": order_id, "statut": FROM_DB[db.status(order_id)]}
+            move_to(cid, order_id, TO_DB[body.statut], "API")
+            return {"id": order_id, "statut": FROM_DB[db.status(cid, order_id)]}
 
     @app.get("/api/proof")
-    def proof():
-        return db.delivery_proof().to_dict(orient="records")
+    def proof(x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id)
+        return db.delivery_proof(cid).to_dict(orient="records")
 
     @app.post("/api/optimize")
-    def optimize(req: OptimizeIn):
+    def optimize(req: OptimizeIn, x_company_id: int | None = Header(default=None)):
+        cid = _resolve_company_id(x_company_id, req.company_id)
         pending = [o for o in req.orders if o.statut == "En attente"]
         if not pending:
             raise HTTPException(422, "Aucune commande « En attente » à planifier.")
         ids = [o.id for o in pending]
         if len(set(ids)) != len(ids):
             raise HTTPException(422, "Références de commande en double.")
-        fleet = db.list_vehicles()
+        fleet = db.list_vehicles(cid)
         if not fleet:
             raise HTTPException(422, "Ajoutez au moins un véhicule avant d'optimiser.")
         max_cap = max(v["capacity_kg"] for v in fleet)
         warnings: list[str] = []
+        saved_depot = db.get_depot(cid)
         if req.depot_lat is not None and req.depot_lon is not None:
             depot = Depot("Dépôt", req.depot_lat, req.depot_lon)
+        elif saved_depot["depot_lat"] is not None and saved_depot["depot_lon"] is not None:
+            depot = Depot("Dépôt", saved_depot["depot_lat"], saved_depot["depot_lon"])
         elif os.environ.get("DELIVERYFLOW_DEPOT"):
             lat, lon = (float(x) for x in os.environ["DELIVERYFLOW_DEPOT"].split(","))
             depot = Depot("Dépôt", lat, lon)
@@ -443,8 +531,8 @@ def create_app(db_path: str | None = None) -> FastAPI:
             ],
             vehicles=[
                 Vehicle(
-                    v["id"], v["name"], "standard", v["capacity_kg"], v["cost_per_km"],
-                    v["driver_day_cost"], v["max_hours"],
+                    v["id"], v["name"], v.get("kind", "standard"), v["capacity_kg"],
+                    v["cost_per_km"], v["driver_day_cost"], v["max_hours"],
                 )
                 for v in fleet
             ],
@@ -452,12 +540,12 @@ def create_app(db_path: str | None = None) -> FastAPI:
         plan = solve(inst, time_limit_s=req.time_limit_s)
         with lock:
             for o in pending:
-                upsert(o)
+                upsert_order(cid, o)
             plan_ids = {oid for r in plan.routes for oid in r.order_ids}
             for oid in plan_ids:
-                if db.status(oid) == "en_attente":
-                    db.transition(oid, "planifiee", "optimisation")
-            db.save_plan(plan, date.today())
+                if db.status(cid, oid) == "en_attente":
+                    db.transition(cid, oid, "planifiee", "optimisation")
+            db.save_plan(cid, plan, date.today())
         used = [r for r in plan.routes if r.order_ids]
         routes = [
             {

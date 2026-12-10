@@ -17,8 +17,16 @@ import {
 import { DriverDashboard, ManagerDashboard } from "@/components/deliveryflow/dashboards"
 import { FleetConfigForm, OrderEntryForm } from "@/components/deliveryflow/forms"
 import { LoginScreen } from "@/components/deliveryflow/login-screen"
-import type { AuthUser, Order, OrderStatus, OptimizationResult } from "@/services/api-service"
-import { apiService } from "@/services/api-service"
+import type {
+  AuthUser,
+  DepotCoords,
+  FleetVehicle,
+  Order,
+  OrderStatus,
+  OptimizationResult,
+  VehicleRoute,
+} from "@/services/api-service"
+import { apiService, setActiveCompanyId } from "@/services/api-service"
 
 const SESSION_STORAGE_KEY = "deliveryflow_session_user"
 
@@ -52,6 +60,9 @@ export default function Page() {
   const [authReady, setAuthReady] = useState(false)
   const [activeSection, setActiveSection] = useState<ManagerSection>("overview")
   const [orders, setOrders] = useState<Order[]>([])
+  const [vehicles, setVehicles] = useState<FleetVehicle[]>([])
+  const [savedRoutes, setSavedRoutes] = useState<VehicleRoute[]>([])
+  const [depot, setDepot] = useState<DepotCoords>({ depot_lat: null, depot_lon: null })
   const [result, setResult] = useState<OptimizationResult | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -62,7 +73,9 @@ export default function Page() {
     try {
       const saved = window.localStorage.getItem(SESSION_STORAGE_KEY)
       if (saved) {
-        setUser(JSON.parse(saved) as AuthUser)
+        const parsed = JSON.parse(saved) as AuthUser
+        setActiveCompanyId(parsed.company_id ?? null)
+        setUser(parsed)
       }
     } catch {
       // ignorer si localStorage est indisponible
@@ -71,10 +84,18 @@ export default function Page() {
     }
   }, [])
 
-  const refreshOrders = useCallback(async () => {
+  const refreshWorkspaceData = useCallback(async () => {
     setLoading(true)
     try {
-      setOrders(await apiService.getOrders())
+      const companyId = user?.company_id ?? null
+      const [fetchedOrders, fetchedVehicles, fetchedRoutes] = await Promise.all([
+        apiService.getOrders(companyId),
+        apiService.getVehicles(companyId).catch(() => [] as FleetVehicle[]),
+        apiService.getRoutes(companyId).catch(() => [] as VehicleRoute[]),
+      ])
+      setOrders(fetchedOrders)
+      setVehicles(fetchedVehicles)
+      setSavedRoutes(fetchedRoutes)
       setError("")
     } catch {
       setError(
@@ -83,17 +104,24 @@ export default function Page() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [user?.company_id])
 
   useEffect(() => {
-    if (user) {
-      void refreshOrders()
-    }
-  }, [user, refreshOrders])
+    if (!user) return
+    setActiveCompanyId(user.company_id ?? null)
+    setResult(null)
+    void refreshWorkspaceData()
+  }, [user, refreshWorkspaceData])
 
   function handleLoginSuccess(loggedUser: AuthUser) {
+    setActiveCompanyId(loggedUser.company_id ?? null)
     setUser(loggedUser)
     setActiveSection("overview")
+    setDepot({ depot_lat: null, depot_lon: null })
+    setResult(null)
+    setSavedRoutes([])
+    setOrders([])
+    setVehicles([])
     setError("")
     setNotice(`Connecté en tant que ${loggedUser.full_name}.`)
     try {
@@ -104,8 +132,14 @@ export default function Page() {
   }
 
   function handleLogout() {
+    setActiveCompanyId(null)
     setUser(null)
     setActiveSection("overview")
+    setDepot({ depot_lat: null, depot_lon: null })
+    setResult(null)
+    setSavedRoutes([])
+    setOrders([])
+    setVehicles([])
     setNotice("")
     setError("")
     try {
@@ -132,8 +166,8 @@ export default function Page() {
     setError("")
     setNotice("")
     try {
-      await apiService.saveOrders([...orders, order])
-      setOrders(await apiService.getOrders())
+      await apiService.saveOrders([...orders, order], user?.company_id)
+      setOrders(await apiService.getOrders(user?.company_id))
       setNotice("Commande ajoutée avec succès.")
     } catch (e) {
       setError(e instanceof Error ? e.message : "Impossible d’ajouter la commande.")
@@ -147,9 +181,10 @@ export default function Page() {
     setError("")
     setNotice("")
     try {
-      await apiService.saveOrders(imported)
-      setOrders(await apiService.getOrders())
+      await apiService.saveOrders(imported, user?.company_id)
+      setOrders(await apiService.getOrders(user?.company_id))
       setResult(null)
+      setSavedRoutes([])
       setNotice(`${imported.length} commandes importées.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : "L’import des commandes a échoué.")
@@ -158,13 +193,24 @@ export default function Page() {
     }
   }
 
-  async function optimize(config: { num_vehicles: number; capacity_kg: number; cost_per_km: number }) {
+  async function optimize(config: { time_limit_s: number }) {
     setBusy(true)
     setError("")
     setNotice("")
     try {
-      setResult(await apiService.optimize({ ...config, orders }))
-      setNotice("Optimisation des tournées terminée.")
+      const optResult = await apiService.optimize(
+        {
+          orders,
+          depot_lat: depot.depot_lat,
+          depot_lon: depot.depot_lon,
+          time_limit_s: config.time_limit_s,
+        },
+        user?.company_id
+      )
+      setResult(optResult)
+      setSavedRoutes(optResult.routes ?? [])
+      const warnText = optResult.warnings?.length ? ` (${optResult.warnings.join(" ")})` : ""
+      setNotice(`Optimisation des tournées terminée.${warnText}`)
     } catch (e) {
       setError(e instanceof Error ? e.message : "L’optimisation a échoué.")
     } finally {
@@ -175,7 +221,7 @@ export default function Page() {
   async function changeStatus(id: string, statut: OrderStatus) {
     setError("")
     try {
-      await apiService.updateStatus(id, statut)
+      await apiService.updateStatus(id, statut, user?.company_id)
       setOrders((current) =>
         current.map((order) => (order.id === id ? { ...order, statut } : order))
       )
@@ -195,11 +241,12 @@ export default function Page() {
 
   const isSociete = user.role === "societe"
   const currentMeta = SECTION_META[activeSection]
+  const activeRoutes = result?.routes ?? savedRoutes
   const driverRoutes = isSociete
-    ? result?.routes ?? []
+    ? activeRoutes
     : user.vehicle_id
-      ? (result?.routes ?? []).filter((route) => String(route.vehicle_id) === String(user.vehicle_id))
-      : result?.routes ?? []
+      ? activeRoutes.filter((route) => String(route.vehicle_id) === String(user.vehicle_id))
+      : activeRoutes
 
   return (
     <main className="app-shell">
@@ -321,7 +368,7 @@ export default function Page() {
             <div className="message message-error" role="alert">
               <AlertCircle size={17} />
               <span>{error}</span>
-              <button type="button" onClick={() => void refreshOrders()}>
+              <button type="button" onClick={() => void refreshWorkspaceData()}>
                 Réessayer
               </button>
             </div>
@@ -343,6 +390,9 @@ export default function Page() {
                 <ManagerDashboard
                   result={result}
                   orders={orders}
+                  currentUser={user}
+                  depot={depot}
+                  onDepotChange={setDepot}
                   activeSection={activeSection}
                 />
               </div>
@@ -355,6 +405,7 @@ export default function Page() {
             <DriverDashboard
               routes={driverRoutes}
               orders={orders}
+              vehicles={vehicles}
               onStatusChange={changeStatus}
             />
           )}
